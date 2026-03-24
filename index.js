@@ -11,6 +11,9 @@ app.use(express.json());
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: {
+    rejectUnauthorized: false
+  }
 });
 
 const expo = new Expo();
@@ -34,6 +37,7 @@ app.post('/api/registro', async (req, res) => {
 
     res.json({ mensaje: 'Usuario registrado', usuario: newUser.rows[0] });
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Error al registrar.' });
   }
 });
@@ -54,6 +58,7 @@ app.post('/api/login', async (req, res) => {
 
     res.json({ mensaje: 'Login exitoso', usuario: { id: user.rows[0].id, email: user.rows[0].email, nombre: user.rows[0].nombre } });
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Error al iniciar sesión.' });
   }
 });
@@ -71,6 +76,7 @@ app.get('/api/alertas/:codigo_serie', async (req, res) => {
     const result = await pool.query(query, [codigo_serie]);
     res.json(result.rows);
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Hubo un problema al obtener las alertas' });
   }
 });
@@ -96,6 +102,7 @@ app.post('/api/vincular', async (req, res) => {
     );
     res.json({ mensaje: 'Bastón vinculado exitosamente' });
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Hubo un error interno al intentar vincular.' });
   }
 });
@@ -106,6 +113,7 @@ app.post('/api/guardar-token', async (req, res) => {
     await pool.query('UPDATE usuarios SET push_token = $1 WHERE email = $2', [push_token, email_usuario]);
     res.json({ mensaje: 'Token guardado correctamente' });
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Error al guardar el token' });
   }
 });
@@ -147,6 +155,7 @@ app.post('/api/alertas', async (req, res) => {
 
     res.json({ mensaje: 'Alerta registrada y notificación enviada' });
   } catch (error) {
+    console.error(error.message);
     res.status(500).json({ error: 'Error al procesar la alerta' });
   }
 });
