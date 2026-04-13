@@ -83,27 +83,28 @@ app.get('/api/alertas/:codigo_serie', async (req, res) => {
 
 app.post('/api/vincular', async (req, res) => {
   try {
-    const { codigo_serie, email_usuario } = req.body;
+    const { codigo_serie, email_usuario, parentesco } = req.body;
+
+    // Buscar al usuario
     const userQuery = await pool.query('SELECT id FROM usuarios WHERE email = $1', [email_usuario]);
-    
-    if (userQuery.rows.length === 0) {
-      return res.status(404).json({ error: 'Usuario no encontrado.' });
-    }
+    if (userQuery.rows.length === 0) return res.status(404).json({ error: 'Usuario no encontrado.' });
     const usuario_id = userQuery.rows[0].id;
 
+    // Buscar el bastón
     const bastonQuery = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
-    if (bastonQuery.rows.length === 0) {
-      return res.status(404).json({ error: 'Bastón no encontrado. Verifica el código de serie.' });
-    }
+    if (bastonQuery.rows.length === 0) return res.status(404).json({ error: 'Bastón no encontrado.' });
+    const baston_id = bastonQuery.rows[0].id;
 
+    // Crear el vínculo en la red familiar
     await pool.query(
-      'UPDATE bastones SET usuario_id = $1, fecha_vinculacion = CURRENT_TIMESTAMP WHERE codigo_serie = $2',
-      [usuario_id, codigo_serie]
+      'INSERT INTO red_familiar (usuario_id, baston_id, parentesco) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [usuario_id, baston_id, parentesco || 'Familiar']
     );
-    res.json({ mensaje: 'Bastón vinculado exitosamente' });
+
+    res.json({ mensaje: 'Vínculo familiar creado con éxito' });
   } catch (error) {
     console.error(error.message);
-    res.status(500).json({ error: 'Hubo un error interno al intentar vincular.' });
+    res.status(500).json({ error: 'Error al crear el vínculo familiar' });
   }
 });
 
@@ -122,41 +123,97 @@ app.post('/api/alertas', async (req, res) => {
   try {
     const { codigo_serie, tipo_alerta, mensaje } = req.body;
 
-    const bastonQuery = await pool.query(
-      `SELECT b.id as baston_id, u.push_token 
-       FROM bastones b 
-       JOIN usuarios u ON b.usuario_id = u.id 
-       WHERE b.codigo_serie = $1`, 
-      [codigo_serie]
-    );
+    // 1. Encontrar el bastón
+    const bastonRes = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
+    if (bastonRes.rows.length === 0) return res.status(404).json({ error: 'Bastón no registrado' });
+    const baston_id = bastonRes.rows[0].id;
 
-    if (bastonQuery.rows.length === 0) {
-      return res.status(404).json({ error: 'Bastón no encontrado o no vinculado' });
-    }
-
-    const { baston_id, push_token } = bastonQuery.rows[0];
-
+    // 2. Guardar la alerta en la base de datos
     await pool.query(
       'INSERT INTO alertas (baston_id, tipo_alerta, mensaje) VALUES ($1, $2, $3)',
       [baston_id, tipo_alerta, mensaje]
     );
 
-    if (push_token && Expo.isExpoPushToken(push_token)) {
-      const messages = [{
-        to: push_token,
-        sound: 'default',
-        title: `VisiGuide: ${tipo_alerta}`,
-        body: mensaje,
-        data: { codigo_serie },
-      }];
+    // 3. Encontrar a TODOS los miembros de la red familiar de este bastón
+    const miembrosQuery = await pool.query(
+      `SELECT u.push_token 
+       FROM red_familiar rf
+       JOIN usuarios u ON rf.usuario_id = u.id
+       WHERE rf.baston_id = $1`, 
+      [baston_id]
+    );
 
-      await expo.sendPushNotificationsAsync(messages);
+    // 4. Enviar notificación a cada miembro que tenga un token válido
+    const tickets = [];
+    miembrosQuery.rows.forEach(miembro => {
+      if (miembro.push_token && Expo.isExpoPushToken(miembro.push_token)) {
+        tickets.push({
+          to: miembro.push_token,
+          sound: 'default',
+          title: `¡Alerta VisiGuide!`,
+          body: mensaje,
+          data: { tipo: tipo_alerta }
+        });
+      }
+    });
+
+    if (tickets.length > 0) {
+      await expo.sendPushNotificationsAsync(tickets);
     }
 
-    res.json({ mensaje: 'Alerta registrada y notificación enviada' });
+    res.json({ mensaje: `Alerta procesada. Notificaciones enviadas a ${tickets.length} familiares.` });
   } catch (error) {
     console.error(error.message);
-    res.status(500).json({ error: 'Error al procesar la alerta' });
+    res.status(500).json({ error: 'Error al procesar alerta múltiple' });
+  }
+});
+
+app.get('/api/red-familiar/:codigo_serie', async (req, res) => {
+  try {
+    const { codigo_serie } = req.params;
+
+    // 1. Obtener el ID del bastón
+    const bastonQuery = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
+    if (bastonQuery.rows.length === 0) {
+      return res.status(404).json({ error: 'Bastón no encontrado.' });
+    }
+    const baston_id = bastonQuery.rows[0].id;
+
+    // 2. Obtener los datos de los familiares vinculados
+    const redQuery = await pool.query(
+      `SELECT u.nombre, u.email, rf.parentesco, rf.fecha_vinculacion 
+       FROM red_familiar rf
+       JOIN usuarios u ON rf.usuario_id = u.id
+       WHERE rf.baston_id = $1
+       ORDER BY rf.fecha_vinculacion ASC`,
+      [baston_id]
+    );
+
+    res.json(redQuery.rows);
+  } catch (error) {
+    console.error(error.message);
+    res.status(500).json({ error: 'Error al obtener la red familiar.' });
+  }
+});
+
+app.get('/api/mis-bastones/:email', async (req, res) => {
+  try {
+    const { email } = req.params;
+
+    const query = `
+      SELECT b.codigo_serie, rf.parentesco, rf.fecha_vinculacion 
+      FROM red_familiar rf
+      JOIN usuarios u ON rf.usuario_id = u.id
+      JOIN bastones b ON rf.baston_id = b.id
+      WHERE u.email = $1
+      ORDER BY rf.fecha_vinculacion DESC
+    `;
+    
+    const result = await pool.query(query, [email]);
+    res.json(result.rows);
+  } catch (error) {
+    console.error(error.message);
+    res.status(500).json({ error: 'Error al obtener tus dispositivos vinculados.' });
   }
 });
 
