@@ -217,6 +217,30 @@ app.get('/api/mis-bastones/:email', async (req, res) => {
   }
 });
 
+app.delete('/api/desvincular', async (req, res) => {
+  try {
+    const { codigo_serie, email_usuario } = req.body;
+
+    const userQuery = await pool.query('SELECT id FROM usuarios WHERE email = $1', [email_usuario]);
+    if (userQuery.rows.length === 0) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    const usuario_id = userQuery.rows[0].id;
+
+    const bastonQuery = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
+    if (bastonQuery.rows.length === 0) return res.status(404).json({ error: 'Bastón no encontrado.' });
+    const baston_id = bastonQuery.rows[0].id;
+
+    await pool.query(
+      'DELETE FROM red_familiar WHERE usuario_id = $1 AND baston_id = $2',
+      [usuario_id, baston_id]
+    );
+
+    res.json({ mensaje: 'Bastón desvinculado con éxito.' });
+  } catch (error) {
+    console.error(error.message);
+    res.status(500).json({ error: 'Error interno al desvincular.' });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`🚀 Servidor VisiGuide corriendo en http://localhost:${PORT}`);
