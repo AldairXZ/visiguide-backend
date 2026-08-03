@@ -119,55 +119,6 @@ app.post('/api/guardar-token', async (req, res) => {
   }
 });
 
-app.post('/api/alertas', async (req, res) => {
-  try {
-    const { codigo_serie, tipo_alerta, mensaje } = req.body;
-
-    // 1. Encontrar el bastón
-    const bastonRes = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
-    if (bastonRes.rows.length === 0) return res.status(404).json({ error: 'Bastón no registrado' });
-    const baston_id = bastonRes.rows[0].id;
-
-    // 2. Guardar la alerta en la base de datos
-    await pool.query(
-      'INSERT INTO alertas (baston_id, tipo_alerta, mensaje) VALUES ($1, $2, $3)',
-      [baston_id, tipo_alerta, mensaje]
-    );
-
-    // 3. Encontrar a TODOS los miembros de la red familiar de este bastón
-    const miembrosQuery = await pool.query(
-      `SELECT u.push_token 
-       FROM red_familiar rf
-       JOIN usuarios u ON rf.usuario_id = u.id
-       WHERE rf.baston_id = $1`, 
-      [baston_id]
-    );
-
-    // 4. Enviar notificación a cada miembro que tenga un token válido
-    const tickets = [];
-    miembrosQuery.rows.forEach(miembro => {
-      if (miembro.push_token && Expo.isExpoPushToken(miembro.push_token)) {
-        tickets.push({
-          to: miembro.push_token,
-          sound: 'default',
-          title: `¡Alerta VisiGuide!`,
-          body: mensaje,
-          data: { tipo: tipo_alerta }
-        });
-      }
-    });
-
-    if (tickets.length > 0) {
-      await expo.sendPushNotificationsAsync(tickets);
-    }
-
-    res.json({ mensaje: `Alerta procesada. Notificaciones enviadas a ${tickets.length} familiares.` });
-  } catch (error) {
-    console.error(error.message);
-    res.status(500).json({ error: 'Error al procesar alerta múltiple' });
-  }
-});
-
 app.get('/api/red-familiar/:codigo_serie', async (req, res) => {
   try {
     const { codigo_serie } = req.params;
@@ -241,7 +192,73 @@ app.delete('/api/desvincular', async (req, res) => {
   }
 });
 
+// =========================================================================
+// ENDPOINT FUSIONADO: Recibe GPS del bastón, guarda en BD y notifica a familia
+// =========================================================================
+app.post('/api/alertas', async (req, res) => {
+  try {
+    // Recibimos los datos del frontend (locationService manda userId, lat, lng, timestamp)
+    const { userId: codigo_serie, latitude, longitude, timestamp } = req.body;
+
+    if (!codigo_serie || !latitude || !longitude) {
+      return res.status(400).json({ error: 'Faltan datos de ubicación requeridos.' });
+    }
+
+    console.log('\n--- 🚨 NUEVA ALERTA DE EMERGENCIA ---');
+    console.log(`Bastón: ${codigo_serie}`);
+    console.log(`Ubicación: Lat ${latitude}, Lng ${longitude}`);
+    console.log('-------------------------------------\n');
+
+    // 1. Encontrar el bastón en la BD
+    const bastonRes = await pool.query('SELECT id FROM bastones WHERE codigo_serie = $1', [codigo_serie]);
+    if (bastonRes.rows.length === 0) return res.status(404).json({ error: 'Bastón no registrado' });
+    const baston_id = bastonRes.rows[0].id;
+
+    // 2. Generar el mensaje de alerta y guardarlo en la base de datos
+    const tipo_alerta = 'Peligro Inminente / Caída';
+    const mensaje = `El usuario requiere asistencia. Coordenadas: Lat ${latitude}, Lng ${longitude}.`;
+    
+    await pool.query(
+      'INSERT INTO alertas (baston_id, tipo_alerta, mensaje) VALUES ($1, $2, $3)',
+      [baston_id, tipo_alerta, mensaje]
+    );
+
+    // 3. Encontrar a TODOS los miembros de la red familiar de este bastón
+    const miembrosQuery = await pool.query(
+      `SELECT u.push_token 
+       FROM red_familiar rf
+       JOIN usuarios u ON rf.usuario_id = u.id
+       WHERE rf.baston_id = $1`, 
+      [baston_id]
+    );
+
+    // 4. Armar los tickets de notificaciones para Expo
+    const tickets = [];
+    miembrosQuery.rows.forEach(miembro => {
+      if (miembro.push_token && Expo.isExpoPushToken(miembro.push_token)) {
+        tickets.push({
+          to: miembro.push_token,
+          sound: 'default',
+          title: `¡Alerta VisiGuide!`,
+          body: `El usuario necesita ayuda. Toca para ver su ubicación.`,
+          data: { tipo: tipo_alerta, lat: latitude, lng: longitude }
+        });
+      }
+    });
+
+    // 5. Enviar la notificación a los celulares
+    if (tickets.length > 0) {
+      await expo.sendPushNotificationsAsync(tickets);
+    }
+
+    res.status(200).json({ mensaje: `Alerta procesada. Notificaciones enviadas a ${tickets.length} familiares.` });
+  } catch (error) {
+    console.error('Error al procesar la alerta:', error);
+    res.status(500).json({ error: 'Error interno del servidor.' });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`🚀 Servidor VisiGuide corriendo en http://localhost:${PORT}`);
+  console.log(`🚀 Servidor VisiGuide corriendo en el puerto ${PORT}`);
 });
