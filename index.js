@@ -63,11 +63,12 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+// MODIFICADO: Ahora extrae latitud y longitud para el Dashboard
 app.get('/api/alertas/:codigo_serie', async (req, res) => {
   try {
     const { codigo_serie } = req.params;
     const query = `
-      SELECT a.id, a.tipo_alerta, a.mensaje, a.fecha_creacion 
+      SELECT a.id, a.tipo_alerta, a.mensaje, a.latitud, a.longitud, a.fecha_creacion 
       FROM alertas a
       JOIN bastones b ON a.baston_id = b.id
       WHERE b.codigo_serie = $1
@@ -193,20 +194,22 @@ app.delete('/api/desvincular', async (req, res) => {
 });
 
 // =========================================================================
-// ENDPOINT FUSIONADO: Recibe GPS del bastón, guarda en BD y notifica a familia
+// MODIFICADO: ENDPOINT FUSIONADO CON SOPORTE COMPLETO PARA GPS Y TIPO DE ALERTA
 // =========================================================================
-app.post('/api/alertas', async (req, res) => {
+app.post('/api/alerta', async (req, res) => {
   try {
-    // Recibimos los datos del frontend (locationService manda userId, lat, lng, timestamp)
-    const { userId: codigo_serie, latitude, longitude, timestamp } = req.body;
+    // Extraemos todos los datos que manda locationService
+    const { codigo_serie, tipo_alerta, mensaje, latitud, longitud } = req.body;
 
-    if (!codigo_serie || !latitude || !longitude) {
-      return res.status(400).json({ error: 'Faltan datos de ubicación requeridos.' });
+    if (!codigo_serie) {
+      return res.status(400).json({ error: 'Falta el código de serie.' });
     }
 
     console.log('\n--- 🚨 NUEVA ALERTA DE EMERGENCIA ---');
     console.log(`Bastón: ${codigo_serie}`);
-    console.log(`Ubicación: Lat ${latitude}, Lng ${longitude}`);
+    console.log(`Tipo: ${tipo_alerta}`);
+    console.log(`Mensaje: ${mensaje}`);
+    console.log(`GPS: Lat ${latitud || 'N/A'}, Lng ${longitud || 'N/A'}`);
     console.log('-------------------------------------\n');
 
     // 1. Encontrar el bastón en la BD
@@ -214,16 +217,13 @@ app.post('/api/alertas', async (req, res) => {
     if (bastonRes.rows.length === 0) return res.status(404).json({ error: 'Bastón no registrado' });
     const baston_id = bastonRes.rows[0].id;
 
-    // 2. Generar el mensaje de alerta y guardarlo en la base de datos
-    const tipo_alerta = 'Peligro Inminente / Caída';
-    const mensaje = `El usuario requiere asistencia. Coordenadas: Lat ${latitude}, Lng ${longitude}.`;
-    
+    // 2. Insertar la alerta con sus coordenadas en Supabase
     await pool.query(
-      'INSERT INTO alertas (baston_id, tipo_alerta, mensaje) VALUES ($1, $2, $3)',
-      [baston_id, tipo_alerta, mensaje]
+      'INSERT INTO alertas (baston_id, tipo_alerta, mensaje, latitud, longitud) VALUES ($1, $2, $3, $4, $5)',
+      [baston_id, tipo_alerta || 'General', mensaje || 'Alerta enviada', latitud, longitud]
     );
 
-    // 3. Encontrar a TODOS los miembros de la red familiar de este bastón
+    // 3. Encontrar a TODOS los miembros de la red familiar
     const miembrosQuery = await pool.query(
       `SELECT u.push_token 
        FROM red_familiar rf
@@ -239,9 +239,9 @@ app.post('/api/alertas', async (req, res) => {
         tickets.push({
           to: miembro.push_token,
           sound: 'default',
-          title: `¡Alerta VisiGuide!`,
-          body: `El usuario necesita ayuda. Toca para ver su ubicación.`,
-          data: { tipo: tipo_alerta, lat: latitude, lng: longitude }
+          title: `¡Alerta VisiGuide: ${tipo_alerta}!`,
+          body: mensaje || `El usuario necesita ayuda. Toca para ver su ubicación en el mapa.`,
+          data: { tipo: tipo_alerta, lat: latitud, lng: longitud }
         });
       }
     });
