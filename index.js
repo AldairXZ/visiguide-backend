@@ -13,7 +13,9 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: {
     rejectUnauthorized: false
-  }
+  },
+  // Si la BD está caída, responder rápido en vez de colgar el request 60 s.
+  connectionTimeoutMillis: 5000
 });
 
 const expo = new Expo();
