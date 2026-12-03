@@ -18,6 +18,17 @@ const pool = new Pool({
 
 const expo = new Expo();
 
+// Permite distinguir "servidor caído" de "base de datos caída" desde fuera.
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ ok: true, db: 'connected' });
+  } catch (error) {
+    console.error('Health check DB error:', error.message);
+    res.status(503).json({ ok: false, db: 'error', detail: error.message });
+  }
+});
+
 app.post('/api/registro', async (req, res) => {
   try {
     const { nombre, email, password } = req.body;
