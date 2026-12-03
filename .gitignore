@@ -1,0 +1,15 @@
+# dependencias (se instalan en el deploy)
+node_modules/
+
+# variables de entorno (secretos, nunca al repo)
+.env
+.env.*
+
+# logs
+npm-debug.log*
+*.log
+
+# sistema / editores
+.DS_Store
+.idea/
+.vscode/
